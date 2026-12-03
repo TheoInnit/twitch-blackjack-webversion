@@ -903,23 +903,65 @@
       const rawName = document.getElementById('gift-username').value.trim();
       const amount = parseInt(document.getElementById('gift-amount').value, 10);
 
-      if (!rawName || isNaN(amount) || amount <= 0) {
-        alert("Please enter a valid username and amount!");
+      if (!rawName || !Number.isInteger(amount) || amount <= 0) {
+        alert("Please enter a valid username and whole chip amount!");
         return;
       }
+
+      const targetUser = rawName.toUpperCase();
+      const currentUser = (state.username || 'GUEST').toUpperCase();
+
+      if (currentUser === 'GUEST' || !state.twitchToken || !GOOGLE_SCRIPT_URL) {
+        alert("You must be logged in via Twitch to gift chips to other players.");
+        return;
+      }
+
+      if (targetUser === currentUser) {
+        alert("You cannot gift chips to yourself!");
+        return;
+      }
+
       if (amount > state.points) {
         alert("You do not have enough chips!");
         return;
       }
 
-      const targetUser = rawName.toUpperCase();
-      if (targetUser === state.username) {
-        alert("You cannot gift chips to yourself!");
-        return;
-      }
-
       closeGiftModal();
-      alert("Gifting chips is handled via the !gift command in Twitch chat for security.");
+
+      try {
+        const giftUrl =
+          `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(currentUser)}` +
+          `&action=gift` +
+          `&token=${encodeURIComponent(state.twitchToken)}` +
+          `&recipient=${encodeURIComponent(targetUser)}` +
+          `&amount=${encodeURIComponent(amount)}` +
+          `&format=json`;
+
+        const res = await fetch(giftUrl);
+        const data = await res.json();
+
+        if (data && data.success) {
+          if (typeof data.senderNewPoints === 'number') {
+            state.points = data.senderNewPoints;
+          } else {
+            state.points = Math.max(0, state.points - amount);
+          }
+          state.stats.netProfit -= amount;
+
+          const logMsg = `[GIFT] Sent ${amount} chips to @${targetUser}`;
+          state.history.unshift(logMsg);
+          if (state.history.length > 20) state.history.pop();
+
+          saveState();
+          renderUI();
+          alert(`Successfully gifted ${amount} chips to @${targetUser}! Transaction complete.`);
+        } else {
+          alert("Failed to process gift: " + (data.message || "Unknown error"));
+        }
+      } catch (err) {
+        console.error("Gift error:", err);
+        alert("Network error connecting to database.");
+      }
     }
 
     function setFilter(filterType, btnElement) {
