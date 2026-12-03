@@ -336,7 +336,7 @@
         <label style="font-size: 8px; color: #94a3b8;">CHIP AMOUNT:</label>
         <input type="number" id="gift-amount" class="modal-input" min="1" value="100" />
       </div>
-      <button class="pixel-btn btn-green" style="font-size: 10px; margin-top: 6px;" onclick="submitGiftChips()">
+      <button class="pixel-btn btn-green" style="font-size: 10px; margin-top: 6px;" id="gift-submit-btn" onclick="submitGiftChips()">
         ACCEPT & GIFT
       </button>
     </div>
@@ -378,7 +378,13 @@
     let isSyncing = false;
     let isPurchasingScratch = false;
     let isSettlingScratch = false;
+    let isBankSubmitting = false;
+    let isGiftSubmitting = false;
     let pollTimer = null;
+
+    function computeNetProfit() {
+      return (Number(state.points) || 0) + (Number(state.savings) || 0) - 1000;
+    }
 
     function setSyncStatus(label, color = '#94a3b8') {
       const el = document.getElementById('live-sync-status');
@@ -406,7 +412,6 @@
       return false;
     }
 
-    // --- Player Local Midnight Date Helper (YYYY-MM-DD in player's own timezone) ---
     function getPlayerLocalDay() {
       try {
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
@@ -498,7 +503,6 @@
       document.getElementById('btn-buy-gold').disabled = isBusy || remGold <= 0;
     }
 
-    // --- 8-Bit Sound Effects (Web Audio API) ---
     let audioCtx = null;
     function playTone(freq, duration = 0.08, type = 'square', volume = 0.06) {
       try {
@@ -542,7 +546,6 @@
       });
     }
 
-    // --- Scratch Ticket Tiers (Pure RNG, No Pity, 0.2% Jackpot Chance) ---
     const SCRATCH_TIERS = {
       bronze: {
         label: 'BRONZE',
@@ -620,8 +623,10 @@
               totalHands: Number(data.stats.totalHands) || 0,
               wins: Number(data.stats.wins) || 0,
               losses: Number(data.stats.losses) || 0,
-              netProfit: Number(data.stats.netProfit) || 0
+              netProfit: Number(data.stats.netProfit) || computeNetProfit()
             };
+          } else {
+            state.stats.netProfit = computeNetProfit();
           }
           state.history = Array.isArray(data.history) ? data.history.slice(0, 20) : [];
 
@@ -657,10 +662,13 @@
           state = {
             ...state,
             ...parsed,
+            points: Number(parsed.points) ?? state.points,
+            savings: Number(parsed.savings) || 0,
             stats: { ...state.stats, ...(parsed.stats || {}) },
             history: Array.isArray(parsed.history) ? parsed.history.slice(0, 20) : [],
             twitchToken: parsed.twitchToken || ''
           };
+          state.stats.netProfit = computeNetProfit();
         }
       } catch (e) { console.error(e); }
 
@@ -675,19 +683,19 @@
     function startLivePolling() {
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(() => {
-        if (!document.hidden && (!activeScratch || scratchSettled)) {
+        if (!document.hidden && (!activeScratch || scratchSettled) && !isBankSubmitting && !isGiftSubmitting) {
           syncFromSheet(false);
         }
       }, LIVE_POLL_MS);
 
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && (!activeScratch || scratchSettled)) {
+        if (!document.hidden && (!activeScratch || scratchSettled) && !isBankSubmitting && !isGiftSubmitting) {
           syncFromSheet(true);
         }
       });
 
       window.addEventListener('focus', () => {
-        if (!document.hidden && (!activeScratch || scratchSettled)) {
+        if (!document.hidden && (!activeScratch || scratchSettled) && !isBankSubmitting && !isGiftSubmitting) {
           syncFromSheet(false);
         }
       });
@@ -695,6 +703,7 @@
 
     function saveState() {
       try {
+        state.stats.netProfit = computeNetProfit();
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           ...state,
           history: Array.isArray(state.history) ? state.history.slice(0, 20) : []
@@ -763,14 +772,14 @@
 
       if (used >= limit) {
         playTone(140, 0.16, 'sawtooth', 0.05);
-        alert(`You have reached your daily limit of ${limit} ${SCRATCH_TIERS[tierKey].label} tickets for today! Resets at your local 12:00 AM.`);
+        setSyncStatus(`DAILY ${SCRATCH_TIERS[tierKey].label} LIMIT REACHED`, '#f87171');
         renderShopLimits();
         return;
       }
 
       if (state.points < cost) {
         playTone(140, 0.16, 'sawtooth', 0.05);
-        alert("Not enough chips in your wallet for that ticket!");
+        setSyncStatus("NOT ENOUGH CHIPS FOR TICKET", '#f87171');
         return;
       }
 
@@ -782,7 +791,7 @@
         saveLocalShopData();
 
         state.points -= cost;
-        state.stats.netProfit -= cost;
+        state.stats.netProfit = computeNetProfit();
 
         const outcome = rollScratchOutcome(tierKey, cost);
         activeScratch = { tierKey, cost, prize: outcome.prize, isJackpot: outcome.isJackpot };
@@ -877,7 +886,7 @@
 
         if (prize > 0) {
           state.points += prize;
-          state.stats.netProfit += prize;
+          state.stats.netProfit = computeNetProfit();
           if (isJackpot) {
             playJackpotSound();
             document.getElementById('scratch-card-box').classList.add('shake-win');
@@ -948,6 +957,7 @@
     function openGiftModal() {
       document.getElementById('gift-username').value = '';
       document.getElementById('gift-amount').value = '100';
+      document.getElementById('gift-submit-btn').disabled = false;
       document.getElementById('gift-modal').classList.add('open');
     }
 
@@ -957,13 +967,14 @@
 
     function openBankModal(mode) {
       if (state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
-        alert("Please sign in with a player account first.");
+        setSyncStatus("LOGIN WITH TWITCH TO USE BANK", '#f87171');
         return;
       }
       currentBankMode = mode;
       document.getElementById('bank-amount').value = '100';
       document.getElementById('bank-modal-title').textContent = mode === 'deposit' ? 'DEPOSIT TO SAVINGS' : 'WITHDRAW FROM SAVINGS';
       document.getElementById('bank-submit-btn').textContent = mode === 'deposit' ? 'DEPOSIT CHIPS' : 'WITHDRAW CHIPS';
+      document.getElementById('bank-submit-btn').disabled = false;
       document.getElementById('bank-modal').classList.add('open');
     }
 
@@ -972,30 +983,34 @@
     }
 
     async function submitBankAction() {
+      if (isBankSubmitting) return;
       const amount = parseInt(document.getElementById('bank-amount').value, 10);
-      if (isNaN(amount) || amount <= 0) {
-        alert("Please enter a valid chip amount!");
+      if (!Number.isInteger(amount) || amount <= 0) {
+        setSyncStatus("ENTER A VALID WHOLE CHIP AMOUNT", '#f87171');
         return;
       }
 
       if (currentBankMode === 'deposit' && amount > state.points) {
-        alert("You do not have enough chips in your wallet to deposit!");
+        setSyncStatus("INSUFFICIENT WALLET CHIPS FOR DEPOSIT", '#f87171');
         return;
       }
       if (currentBankMode === 'withdraw' && amount > state.savings) {
-        alert("You do not have enough chips in your savings vault!");
+        setSyncStatus("INSUFFICIENT SAVINGS BALANCE", '#f87171');
         return;
       }
 
       if (state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
-        alert("Please sign in with a player account first.");
+        setSyncStatus("LOGIN WITH TWITCH TO USE BANK", '#f87171');
         return;
       }
       if (!state.twitchToken) {
-        alert("Please log in with Twitch on the game page first so your session is verified.");
+        setSyncStatus("RE-LOGIN ON GAME PAGE TO VERIFY", '#f87171');
         return;
       }
 
+      isBankSubmitting = true;
+      document.getElementById('bank-submit-btn').disabled = true;
+      setSyncStatus('LIVE SYNC: PROCESSING BANK...', '#facc15');
       closeBankModal();
 
       try {
@@ -1005,8 +1020,9 @@
         const data = await res.json();
 
         if (data && data.success) {
-          state.points = data.points;
-          state.savings = data.savings;
+          state.points = Number(data.points) || 0;
+          state.savings = Number(data.savings) || 0;
+          state.stats.netProfit = computeNetProfit();
 
           const logMsg = currentBankMode === 'deposit'
             ? `[BANK] Deposited ${amount} chips into savings`
@@ -1016,23 +1032,28 @@
 
           saveState();
           renderUI();
-          alert(`Successfully ${currentBankMode === 'deposit' ? 'deposited' : 'withdrew'} ${amount} chips!`);
+          setSyncStatus(`BANK ${currentBankMode === 'deposit' ? 'DEPOSIT' : 'WITHDRAWAL'}: +${amount} SYNCED`, '#4ade80');
         } else {
           clearExpiredTokenIfNeeded(data && data.message);
-          alert("Bank transaction failed: " + (data.message || "Unknown error"));
+          setSyncStatus("BANK FAILED: " + ((data && data.message) || "ERROR"), '#f87171');
         }
       } catch (err) {
         console.error("Bank error:", err);
-        alert("Network error connecting to database.");
+        setSyncStatus("LIVE SYNC: NETWORK ERROR", '#f87171');
+      } finally {
+        isBankSubmitting = false;
+        const btn = document.getElementById('bank-submit-btn');
+        if (btn) btn.disabled = false;
       }
     }
 
     async function submitGiftChips() {
+      if (isGiftSubmitting) return;
       const rawName = document.getElementById('gift-username').value.trim();
       const amount = parseInt(document.getElementById('gift-amount').value, 10);
 
       if (!rawName || !Number.isInteger(amount) || amount <= 0) {
-        alert("Please enter a valid username and whole chip amount!");
+        setSyncStatus("ENTER VALID USERNAME & CHIP AMOUNT", '#f87171');
         return;
       }
 
@@ -1040,24 +1061,27 @@
       const currentUser = (state.username || 'GUEST').toUpperCase();
 
       if (currentUser === 'GUEST' || !GOOGLE_SCRIPT_URL) {
-        alert("Please sign in with a player account to gift chips.");
+        setSyncStatus("LOGIN WITH TWITCH TO GIFT CHIPS", '#f87171');
         return;
       }
       if (!state.twitchToken) {
-        alert("Please log in with Twitch on the game page first so your session is verified.");
+        setSyncStatus("RE-LOGIN ON GAME PAGE TO VERIFY", '#f87171');
         return;
       }
 
       if (targetUser === currentUser) {
-        alert("You cannot gift chips to yourself!");
+        setSyncStatus("CANNOT GIFT CHIPS TO YOURSELF", '#f87171');
         return;
       }
 
       if (amount > state.points) {
-        alert("You do not have enough chips!");
+        setSyncStatus("INSUFFICIENT CHIPS TO GIFT", '#f87171');
         return;
       }
 
+      isGiftSubmitting = true;
+      document.getElementById('gift-submit-btn').disabled = true;
+      setSyncStatus('LIVE SYNC: SENDING GIFT...', '#facc15');
       closeGiftModal();
 
       try {
@@ -1078,7 +1102,7 @@
           } else {
             state.points = Math.max(0, state.points - amount);
           }
-          state.stats.netProfit -= amount;
+          state.stats.netProfit = computeNetProfit();
 
           const logMsg = `[GIFT] Sent ${amount} chips to @${targetUser}`;
           state.history.unshift(logMsg);
@@ -1086,14 +1110,18 @@
 
           saveState();
           renderUI();
-          alert(`Successfully gifted ${amount} chips to @${targetUser}! Transaction complete.`);
+          setSyncStatus(`GIFTED ${amount} CHIPS TO @${targetUser}`, '#4ade80');
         } else {
           clearExpiredTokenIfNeeded(data && data.message);
-          alert("Failed to process gift: " + (data.message || "Unknown error"));
+          setSyncStatus("GIFT FAILED: " + ((data && data.message) || "ERROR"), '#f87171');
         }
       } catch (err) {
         console.error("Gift error:", err);
-        alert("Network error connecting to database.");
+        setSyncStatus("LIVE SYNC: NETWORK ERROR", '#f87171');
+      } finally {
+        isGiftSubmitting = false;
+        const btn = document.getElementById('gift-submit-btn');
+        if (btn) btn.disabled = false;
       }
     }
 
