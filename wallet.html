@@ -382,6 +382,21 @@
     let isGiftSubmitting = false;
     let pollTimer = null;
 
+    async function fetchJsonSafe(url, opts = {}) {
+      const res = await fetch(url, opts);
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch (_) {
+        throw new Error(`Invalid JSON (HTTP ${res.status}): ${text.slice(0, 120)}`);
+      }
+      if (!res.ok) {
+        throw new Error((data && data.message) || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
     function computeNetProfit() {
       return (Number(state.points) || 0) + (Number(state.savings) || 0) - 1000;
     }
@@ -612,8 +627,7 @@
           `&localDay=${encodeURIComponent(localDay)}` +
           `&format=json&_t=${Date.now()}`;
 
-        const res = await fetch(url, { cache: 'no-store' });
-        const data = await res.json();
+        const data = await fetchJsonSafe(url, { cache: 'no-store' });
 
         if (data && data.success) {
           state.points = Number(data.points) || 0;
@@ -807,11 +821,11 @@
         if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
           try {
             const preSyncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(getSafeHistoryPayload())}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
-            const res = await fetch(preSyncUrl, { cache: 'no-store' });
-            const data = await res.json();
+            const data = await fetchJsonSafe(preSyncUrl, { cache: 'no-store' });
             if (data && !data.success) clearExpiredTokenIfNeeded(data.message);
           } catch (err) {
             console.error("Shop purchase sync error:", err);
+            setSyncStatus('LIVE SYNC: SHOP SAVE RETRY', '#f87171');
           }
         }
       } finally {
@@ -914,11 +928,11 @@
         if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
           try {
             const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(getSafeHistoryPayload())}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
-            const res = await fetch(syncUrl, { cache: 'no-store' });
-            const data = await res.json();
+            const data = await fetchJsonSafe(syncUrl, { cache: 'no-store' });
             if (data && !data.success) clearExpiredTokenIfNeeded(data.message);
           } catch (err) {
             console.error("Scratch sync error:", err);
+            setSyncStatus('LIVE SYNC: SCRATCH SAVE RETRY', '#f87171');
           }
         }
       } finally {
@@ -1016,22 +1030,16 @@
       try {
         const actionName = currentBankMode === 'deposit' ? 'bankdeposit' : 'bankwithdraw';
         const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}&token=${encodeURIComponent(state.twitchToken)}&arg=${amount}&format=json`;
-        const res = await fetch(url, { cache: 'no-store' });
-        const data = await res.json();
+        const data = await fetchJsonSafe(url, { cache: 'no-store' });
 
         if (data && data.success) {
           state.points = Number(data.points) || 0;
           state.savings = Number(data.savings) || 0;
           state.stats.netProfit = computeNetProfit();
 
-          const logMsg = currentBankMode === 'deposit'
-            ? `[BANK] Deposited ${amount} chips into savings`
-            : `[BANK] Withdrew ${amount} chips from savings`;
-          state.history.unshift(logMsg);
-          if (state.history.length > 20) state.history.pop();
-
           saveState();
           renderUI();
+          await syncFromSheet(false);
           setSyncStatus(`BANK ${currentBankMode === 'deposit' ? 'DEPOSIT' : 'WITHDRAWAL'}: +${amount} SYNCED`, '#4ade80');
         } else {
           clearExpiredTokenIfNeeded(data && data.message);
@@ -1093,8 +1101,7 @@
           `&amount=${encodeURIComponent(amount)}` +
           `&format=json`;
 
-        const res = await fetch(giftUrl, { cache: 'no-store' });
-        const data = await res.json();
+        const data = await fetchJsonSafe(giftUrl, { cache: 'no-store' });
 
         if (data && data.success) {
           if (typeof data.senderNewPoints === 'number') {
@@ -1104,12 +1111,9 @@
           }
           state.stats.netProfit = computeNetProfit();
 
-          const logMsg = `[GIFT] Sent ${amount} chips to @${targetUser}`;
-          state.history.unshift(logMsg);
-          if (state.history.length > 20) state.history.pop();
-
           saveState();
           renderUI();
+          await syncFromSheet(false);
           setSyncStatus(`GIFTED ${amount} CHIPS TO @${targetUser}`, '#4ade80');
         } else {
           clearExpiredTokenIfNeeded(data && data.message);
