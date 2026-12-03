@@ -381,6 +381,21 @@
       animateInsurance: false
     };
 
+    async function fetchJsonSafe(url, opts = {}) {
+      const res = await fetch(url, opts);
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch (_) {
+        throw new Error(`Invalid JSON (HTTP ${res.status}): ${text.slice(0, 120)}`);
+      }
+      if (!res.ok) {
+        throw new Error((data && data.message) || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
     function getLocalDayString() {
       const now = new Date();
       const y = now.getFullYear();
@@ -1030,9 +1045,22 @@
           const localDay = encodeURIComponent(getLocalDayString());
           const histPayload = encodeURIComponent(getSafeHistoryPayload());
           const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&points=${state.points}&totalHands=${state.stats.totalHands}&wins=${state.stats.wins}&netProfit=${state.stats.netProfit}&history=${histPayload}&localDay=${localDay}&format=json`;
-          fetch(syncUrl, { cache: 'no-store' }).catch(err => console.error("Database sync error:", err));
+          const data = await fetchJsonSafe(syncUrl, { cache: 'no-store' });
+          if (!data || !data.success) {
+            const msg = (data && data.message) || 'Save rejected by sheet.';
+            console.error('Database sync rejected:', msg);
+            if (typeof msg === 'string' && msg.toLowerCase().includes('token')) {
+              state.twitchToken = '';
+              writeLocalStorageOnly();
+              renderUI();
+              setBanner('TWITCH SESSION EXPIRED. CLICK LOGIN TWITCH AGAIN.', 'lose');
+            }
+          }
         }
-      } catch (e) { console.error(e); }
+      } catch (e) {
+        console.error('Database sync error:', e);
+        setBanner('CLOUD SAVE FAILED. CHECK CONNECTION OR RE-SYNC.', 'lose');
+      }
     }
 
     function loginWithTwitch() {
@@ -1108,8 +1136,7 @@
       try {
         const localDay = encodeURIComponent(getLocalDayString());
         const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${localDay}&format=json&_t=${Date.now()}`;
-        const res = await fetch(url, { cache: 'no-store' });
-        const data = await res.json();
+        const data = await fetchJsonSafe(url, { cache: 'no-store' });
         if (data && data.success) {
           state.points = Number(data.points) || 0;
           state.savings = Number(data.savings) || 0;
