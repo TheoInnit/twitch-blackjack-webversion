@@ -54,7 +54,7 @@
 
     .hud-header {
       width: 100%; max-width: 600px; padding: 12px 16px; margin-top: 16px;
-      display: flex; align-items: center; justify-content: space-between;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       background: var(--panel-bg); border-bottom: 4px solid var(--pixel-border);
     }
 
@@ -170,10 +170,12 @@
 <body>
 
   <header class="hud-header pixel-box">
-    <div style="font-size: 11px; color: var(--gold); display: flex; align-items: center; gap: 8px;">
+    <div style="font-size: 11px; color: var(--gold); display: flex; flex-direction: column; gap: 4px;">
       <span>PLAYER WALLET (<span id="wallet-username">GUEST</span>)</span>
+      <span id="live-sync-status" style="font-size: 7px; color: #94a3b8;">LIVE SYNC: CONNECTING...</span>
     </div>
-    <div style="display: flex; align-items: center; gap: 10px;">
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <button class="pixel-btn btn-blue" id="refresh-wallet-btn" style="font-size: 8px; padding: 8px 10px;" onclick="syncFromSheet(true)">SYNC</button>
       <a href="index.html" class="pixel-btn btn-slate" style="text-decoration: none; font-size: 8px; padding: 8px 10px;">&larr; GAME</a>
     </div>
   </header>
@@ -360,6 +362,7 @@
   <script>
     const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwODUpD2NufazfcPFiDVnKVaUDCZ5x1jS4ACTpCmCZrSjsXtEhLus9A8KN-3GBAWNuH/exec';
     const STORAGE_KEY = 'pixel_blackjack_save_v6';
+    const LIVE_POLL_MS = 5000;
 
     let state = {
       username: 'GUEST',
@@ -372,6 +375,16 @@
 
     let currentBankMode = 'deposit';
     let currentFilter = 'all';
+    let isSyncing = false;
+    let pollTimer = null;
+
+    function setSyncStatus(label, color = '#94a3b8') {
+      const el = document.getElementById('live-sync-status');
+      if (el) {
+        el.textContent = label;
+        el.style.color = color;
+      }
+    }
 
     // --- Player Local Midnight Date Helper (YYYY-MM-DD in player's own timezone) ---
     function getPlayerLocalDay() {
@@ -552,44 +565,108 @@
     let isScratching = false;
     let scratchSettled = false;
 
+    async function syncFromSheet(showFeedback = false) {
+      if (isSyncing) return;
+      if (!state.username || state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
+        setSyncStatus('LIVE SYNC: GUEST MODE', '#94a3b8');
+        return;
+      }
+
+      isSyncing = true;
+      if (showFeedback) setSyncStatus('LIVE SYNC: UPDATING...', '#facc15');
+
+      try {
+        const localDay = getPlayerLocalDay();
+        const tokenParam = state.twitchToken
+          ? `&token=${encodeURIComponent(state.twitchToken)}`
+          : '';
+        const url =
+          `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}` +
+          `&action=walletdata` +
+          tokenParam +
+          `&localDay=${encodeURIComponent(localDay)}` +
+          `&format=json&_t=${Date.now()}`;
+
+        const res = await fetch(url, { cache: 'no-store' });
+        const data = await res.json();
+
+        if (data && data.success) {
+          state.points = Number(data.points) || 0;
+          state.savings = Number(data.savings) || 0;
+          if (data.stats) {
+            state.stats = {
+              totalHands: Number(data.stats.totalHands) || 0,
+              wins: Number(data.stats.wins) || 0,
+              losses: Number(data.stats.losses) || 0,
+              netProfit: Number(data.stats.netProfit) || 0
+            };
+          }
+          state.history = Array.isArray(data.history) ? data.history : [];
+
+          if (data.shop && data.shop.day === localDay) {
+            shopData = {
+              day: localDay,
+              bronze: Math.min(SHOP_LIMITS.bronze, Math.max(0, parseInt(data.shop.bronze, 10) || 0)),
+              silver: Math.min(SHOP_LIMITS.silver, Math.max(0, parseInt(data.shop.silver, 10) || 0)),
+              gold: Math.min(SHOP_LIMITS.gold, Math.max(0, parseInt(data.shop.gold, 10) || 0))
+            };
+            saveLocalShopData();
+          }
+
+          await saveState();
+          renderUI();
+          setSyncStatus('LIVE SYNC: ACTIVE', '#4ade80');
+        } else {
+          setSyncStatus('LIVE SYNC: RETRYING...', '#facc15');
+        }
+      } catch (e) {
+        console.error("Database sync error:", e);
+        setSyncStatus('LIVE SYNC: OFFLINE/RETRY', '#f87171');
+      } finally {
+        isSyncing = false;
+      }
+    }
+
     async function loadState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          state = { ...state, ...parsed };
-          state.twitchToken = parsed.twitchToken || '';
+          state = {
+            ...state,
+            ...parsed,
+            stats: { ...state.stats, ...(parsed.stats || {}) },
+            history: Array.isArray(parsed.history) ? parsed.history : [],
+            twitchToken: parsed.twitchToken || ''
+          };
         }
       } catch (e) { console.error(e); }
 
       loadLocalShopData();
       document.getElementById('wallet-username').textContent = state.username;
-
-      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
-        try {
-          const localDay = getPlayerLocalDay();
-          const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${encodeURIComponent(localDay)}&format=json`;
-          const res = await fetch(url);
-          const data = await res.json();
-          if (data && data.success) {
-            state.points = data.points;
-            state.savings = data.savings || 0;
-            state.stats = data.stats;
-            state.history = data.history || [];
-
-            if (data.shop && data.shop.day === localDay) {
-              shopData = {
-                day: localDay,
-                bronze: Math.min(SHOP_LIMITS.bronze, Math.max(0, parseInt(data.shop.bronze, 10) || 0)),
-                silver: Math.min(SHOP_LIMITS.silver, Math.max(0, parseInt(data.shop.silver, 10) || 0)),
-                gold: Math.min(SHOP_LIMITS.gold, Math.max(0, parseInt(data.shop.gold, 10) || 0))
-              };
-              saveLocalShopData();
-            }
-          }
-        } catch (e) { console.error("Database sync error:", e); }
-      }
       renderUI();
+
+      await syncFromSheet(true);
+      startLivePolling();
+    }
+
+    function startLivePolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(() => {
+        if (!document.hidden && !activeScratch || (activeScratch && scratchSettled)) {
+          syncFromSheet(false);
+        }
+      }, LIVE_POLL_MS);
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          syncFromSheet(true);
+        }
+      });
+
+      window.addEventListener('focus', () => {
+        syncFromSheet(false);
+      });
     }
 
     async function saveState() {
@@ -620,7 +697,6 @@
 
     function rollScratchOutcome(tierKey, cost) {
       const cfg = SCRATCH_TIERS[tierKey];
-      // Pure independent RNG roll for Jackpot (0.2% = 1 in 500), no pity
       if (Math.random() < cfg.jackpotChance) {
         return { prize: cfg.jackpotAmount, isJackpot: true };
       }
@@ -833,8 +909,8 @@
     }
 
     function openBankModal(mode) {
-      if (state.username === 'GUEST' || !state.twitchToken || !GOOGLE_SCRIPT_URL) {
-        alert("You must be logged in via Twitch to use the bank vault.");
+      if (state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
+        alert("Please sign in with a player account first.");
         return;
       }
       currentBankMode = mode;
@@ -864,8 +940,8 @@
         return;
       }
 
-      if (state.username === 'GUEST' || !state.twitchToken || !GOOGLE_SCRIPT_URL) {
-        alert("You must be logged in via Twitch to use the bank vault.");
+      if (state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
+        alert("Please sign in with a player account first.");
         return;
       }
 
@@ -873,7 +949,8 @@
 
       try {
         const actionName = currentBankMode === 'deposit' ? 'bankdeposit' : 'bankwithdraw';
-        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}&token=${encodeURIComponent(state.twitchToken)}&arg=${amount}&format=json`;
+        const tokenParam = state.twitchToken ? `&token=${encodeURIComponent(state.twitchToken)}` : '';
+        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}${tokenParam}&arg=${amount}&format=json`;
         const res = await fetch(url);
         const data = await res.json();
 
@@ -911,8 +988,8 @@
       const targetUser = rawName.toUpperCase();
       const currentUser = (state.username || 'GUEST').toUpperCase();
 
-      if (currentUser === 'GUEST' || !state.twitchToken || !GOOGLE_SCRIPT_URL) {
-        alert("You must be logged in via Twitch to gift chips to other players.");
+      if (currentUser === 'GUEST' || !GOOGLE_SCRIPT_URL) {
+        alert("Please sign in with a player account to gift chips.");
         return;
       }
 
@@ -929,10 +1006,11 @@
       closeGiftModal();
 
       try {
+        const tokenParam = state.twitchToken ? `&token=${encodeURIComponent(state.twitchToken)}` : '';
         const giftUrl =
           `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(currentUser)}` +
           `&action=gift` +
-          `&token=${encodeURIComponent(state.twitchToken)}` +
+          tokenParam +
           `&recipient=${encodeURIComponent(targetUser)}` +
           `&amount=${encodeURIComponent(amount)}` +
           `&format=json`;
@@ -972,7 +1050,7 @@
     }
 
     function formatActivityLine(text) {
-      let safeText = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      let safeText = String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       safeText = safeText.replace(/\b(WIN|JACKPOT)\b/g, '<span class="hl-win">$1</span>');
       safeText = safeText.replace(/\b(LOST)\b/g, '<span class="hl-loss">$1</span>');
       safeText = safeText.replace(/\b(BUST)\b/g, '<span class="hl-bust">$1</span>');
@@ -981,6 +1059,7 @@
     }
 
     function renderUI() {
+      document.getElementById('wallet-username').textContent = state.username;
       document.getElementById('wallet-balance').textContent = state.points;
       document.getElementById('savings-balance').textContent = state.savings;
 
