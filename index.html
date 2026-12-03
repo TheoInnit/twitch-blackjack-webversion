@@ -353,6 +353,7 @@
   <script>
     const TWITCH_CLIENT_ID = '1vydppdg2bnlaka3zmzbm441oqgwb6';
     const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwODUpD2NufazfcPFiDVnKVaUDCZ5x1jS4ACTpCmCZrSjsXtEhLus9A8KN-3GBAWNuH/exec';
+    const LIVE_POLL_MS = 5000;
 
     const DEFAULT_HOTKEYS = {
       deal: 'Space',
@@ -366,6 +367,8 @@
     let soundEnabled = true;
     let animationsEnabled = true;
     let isBusyAnimating = false;
+    let isSyncing = false;
+    let pollTimer = null;
     let hotkeys = { ...DEFAULT_HOTKEYS };
     let rebindingAction = null;
     let audioCtx = null;
@@ -797,7 +800,7 @@
       const isGuest = (state.username === 'GUEST');
       const modalSyncBtn = document.getElementById('btn-modal-sync');
       const syncDesc = document.getElementById('options-sync-desc');
-      if (modalSyncBtn) modalSyncBtn.disabled = isGuest || isBusyAnimating;
+      if (modalSyncBtn) modalSyncBtn.disabled = isGuest || isBusyAnimating || isSyncing;
       if (syncDesc) {
         syncDesc.textContent = isGuest
           ? 'LOGIN WITH TWITCH TO USE CLOUD SYNC'
@@ -889,6 +892,7 @@
       username: 'GUEST',
       twitchToken: '',
       points: 1000,
+      savings: 0,
       currentBet: 50,
       lastDaily: 0,
       lastFortune: 0,
@@ -908,6 +912,10 @@
       { text: "May your day be filled with 21s and warm coffee.", points: 300 }
     ];
 
+    function computeNetProfit() {
+      return (Number(state.points) || 0) + (Number(state.savings) || 0) - 1000;
+    }
+
     function getSafeHistoryPayload() {
       if (!Array.isArray(state.history)) return '[]';
       const cleaned = state.history
@@ -921,6 +929,7 @@
         username: state.username,
         twitchToken: state.twitchToken,
         points: state.points,
+        savings: state.savings,
         currentBet: state.currentBet,
         lastDaily: state.lastDaily,
         lastFortune: state.lastFortune,
@@ -939,6 +948,7 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           state = { ...state, ...parsed, game: null };
+          state.savings = Number(state.savings) || 0;
           if (!state.stats) state.stats = { totalHands: 0, wins: 0, losses: 0, netProfit: 0 };
           if (!Array.isArray(state.history)) state.history = [];
           if (typeof parsed.animationsEnabled === 'boolean') animationsEnabled = parsed.animationsEnabled;
@@ -958,6 +968,7 @@
           state.twitchToken = token;
           history.replaceState(null, '', window.location.pathname + window.location.search);
           await fetchTwitchUserFromToken(token);
+          startLivePolling();
           return;
         }
       }
@@ -969,10 +980,50 @@
         }
         writeLocalStorageOnly();
       }
+
+      startLivePolling();
+    }
+
+    function startLivePolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(async () => {
+        if (document.hidden || state.game || isBusyAnimating || isSyncing) return;
+        if (!state.username || state.username === 'GUEST' || !state.twitchToken) return;
+        const prevPoints = state.points;
+        const synced = await syncWalletDataFromSheet(state.username);
+        if (synced) {
+          if (state.currentBet > state.points) state.currentBet = state.points;
+          writeLocalStorageOnly();
+          if (state.points !== prevPoints) renderUI();
+        }
+      }, LIVE_POLL_MS);
+
+      document.addEventListener('visibilitychange', async () => {
+        if (document.hidden || state.game || isBusyAnimating || isSyncing) return;
+        if (!state.username || state.username === 'GUEST' || !state.twitchToken) return;
+        const synced = await syncWalletDataFromSheet(state.username);
+        if (synced) {
+          if (state.currentBet > state.points) state.currentBet = state.points;
+          writeLocalStorageOnly();
+          renderUI();
+        }
+      });
+
+      window.addEventListener('focus', async () => {
+        if (document.hidden || state.game || isBusyAnimating || isSyncing) return;
+        if (!state.username || state.username === 'GUEST' || !state.twitchToken) return;
+        const synced = await syncWalletDataFromSheet(state.username);
+        if (synced) {
+          if (state.currentBet > state.points) state.currentBet = state.points;
+          writeLocalStorageOnly();
+          renderUI();
+        }
+      });
     }
 
     async function saveStateAndDatabase() {
       try {
+        state.stats.netProfit = computeNetProfit();
         writeLocalStorageOnly();
 
         if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
@@ -998,6 +1049,7 @@
       state.username = 'GUEST';
       state.twitchToken = '';
       state.points = 1000;
+      state.savings = 0;
       state.currentBet = 50;
       state.stats = { totalHands: 0, wins: 0, losses: 0, netProfit: 0 };
       state.history = [];
@@ -1051,7 +1103,8 @@
     }
 
     async function syncWalletDataFromSheet(username) {
-      if (!GOOGLE_SCRIPT_URL || !state.twitchToken) return false;
+      if (!GOOGLE_SCRIPT_URL || !state.twitchToken || isSyncing) return false;
+      isSyncing = true;
       try {
         const localDay = encodeURIComponent(getLocalDayString());
         const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${localDay}&format=json&_t=${Date.now()}`;
@@ -1059,6 +1112,7 @@
         const data = await res.json();
         if (data && data.success) {
           state.points = Number(data.points) || 0;
+          state.savings = Number(data.savings) || 0;
           if (data.stats) {
             state.stats = {
               totalHands: Number(data.stats.totalHands) || 0,
@@ -1076,18 +1130,21 @@
         }
       } catch (e) {
         console.error("Could not sync wallet data from Google Sheet:", e);
+      } finally {
+        isSyncing = false;
       }
       return false;
     }
 
     async function manualSyncWallet() {
-      if (state.game || isBusyAnimating || state.username === 'GUEST') return;
+      if (state.game || isBusyAnimating || isSyncing || state.username === 'GUEST') return;
       if (!state.twitchToken) {
         setBanner("SESSION TOKEN MISSING. PLEASE LOGIN WITH TWITCH AGAIN.", "lose");
         return;
       }
       sfx.click();
       setBanner("SYNCING WALLET WITH SHEET...", "");
+      syncOptionButtonsUI();
       const ok = await syncWalletDataFromSheet(state.username);
       if (ok) {
         if (state.currentBet > state.points) state.currentBet = state.points;
@@ -1095,6 +1152,7 @@
         renderUI();
         setBanner(`WALLET SYNCED! BALANCE: ${state.points} CHIPS.`, "win");
       } else {
+        syncOptionButtonsUI();
         setBanner("SYNC FAILED. TRY LOGGING IN WITH TWITCH AGAIN.", "lose");
       }
     }
@@ -1409,7 +1467,7 @@
         if (!state.stats) state.stats = { totalHands: 0, wins: 0, losses: 0, netProfit: 0 };
         state.stats.totalHands += 1;
         state.stats.wins += 1;
-        state.stats.netProfit = state.points - 1000;
+        state.stats.netProfit = computeNetProfit();
 
         const logMsg = `[BJ] Natural Blackjack! Bet ${bet} | Won +${totalReturn} | Balance: ${state.points}`;
         if (!state.history) state.history = [];
@@ -1755,7 +1813,7 @@
       state.stats.totalHands += g.hands.length;
       if (handWon) state.stats.wins++;
       if (handLost) state.stats.losses++;
-      state.stats.netProfit = state.points - 1000;
+      state.stats.netProfit = computeNetProfit();
 
       const logMsg = `[BJ] Bet ${g.bets[0]} | ${results.join(", ")} | Balance: ${state.points}`;
       if (!state.history) state.history = [];
@@ -1796,7 +1854,7 @@
 
       state.points += 500;
       state.lastDaily = now;
-      state.stats.netProfit = state.points - 1000;
+      state.stats.netProfit = computeNetProfit();
 
       const logMsg = `[DAILY] Claimed +500 chips bonus`;
       if (!state.history) state.history = [];
@@ -1826,7 +1884,7 @@
       const pick = FORTUNES[Math.floor(Math.random() * FORTUNES.length)];
       state.points += pick.points;
       state.lastFortune = now;
-      state.stats.netProfit = state.points - 1000;
+      state.stats.netProfit = computeNetProfit();
 
       const logMsg = `[FORTUNE] Gained +${pick.points} chips`;
       if (!state.history) state.history = [];
