@@ -509,7 +509,6 @@
       { value: 1,   label: '1',   pal: CHIP_PALETTE[1]   }
     ];
 
-    // Symmetric 18x18 overhead pixel disc mask: [startX, endX] per row y (0..17)
     const OVERHEAD_DISC_ROWS = [
       [6, 12],
       [4, 14],
@@ -531,7 +530,6 @@
       [6, 12]
     ];
 
-    // Paint a plain, static 8-bit pixelated betting ring directly into the felt background texture
     function applyFeltTextureWithCircle() {
       const feltEl = document.getElementById('felt-surface');
       const stageEl = document.getElementById('betting-circles-stage');
@@ -612,7 +610,6 @@
       const pal = chip.pal;
       let rects = '';
 
-      // Dark 1px pixel border around the disc
       OVERHEAD_DISC_ROWS.forEach(([xs, xe], y) => {
         const w = xe - xs;
         rects += `<rect x="${ox + xs - 1}" y="${oy + y}" width="1" height="1" fill="#09090b" opacity="${opacity}" />`;
@@ -622,7 +619,6 @@
         }
       });
 
-      // Colored disc body + top-left overhead highlight & bottom-right shading
       OVERHEAD_DISC_ROWS.forEach(([xs, xe], y) => {
         const w = xe - xs;
         rects += `<rect x="${ox + xs}" y="${oy + y}" width="${w}" height="1" fill="${pal.main}" opacity="${opacity}" />`;
@@ -634,13 +630,11 @@
         }
       });
 
-      // White/light 8-bit edge dashes (top, bottom, left, right)
       rects += `<rect x="${ox + 8}" y="${oy + 1}" width="2" height="2" fill="${pal.edge}" opacity="${opacity}" />`;
       rects += `<rect x="${ox + 8}" y="${oy + 15}" width="2" height="2" fill="${pal.edge}" opacity="${opacity}" />`;
       rects += `<rect x="${ox + 1}" y="${oy + 8}" width="2" height="2" fill="${pal.edge}" opacity="${opacity}" />`;
       rects += `<rect x="${ox + 15}" y="${oy + 8}" width="2" height="2" fill="${pal.edge}" opacity="${opacity}" />`;
 
-      // Inner pixel ring + center medallion
       rects += `<rect x="${ox + 5}" y="${oy + 4}" width="8" height="1" fill="${pal.edge}" opacity="${(0.75 * opacity).toFixed(2)}" />`;
       rects += `<rect x="${ox + 5}" y="${oy + 13}" width="8" height="1" fill="${pal.edge}" opacity="${(0.75 * opacity).toFixed(2)}" />`;
       rects += `<rect x="${ox + 4}" y="${oy + 5}" width="1" height="8" fill="${pal.edge}" opacity="${(0.75 * opacity).toFixed(2)}" />`;
@@ -651,7 +645,6 @@
     }
 
     function buildOverheadShadowMask(stackCount, ox, oy) {
-      // Single fixed light vector (down-right): higher chip count extends further along the same ray
       const count = Math.max(1, stackCount);
       const distance = count - 1;
       const shiftX = Math.min(8, Math.round(distance * 1.0));
@@ -739,7 +732,6 @@
       };
     }
 
-    // Single static ring on felt; split stacks align side-by-side without extra circles
     function renderBettingCircles() {
       const stage = document.getElementById('betting-circles-stage');
       if (!stage) return;
@@ -916,6 +908,31 @@
       { text: "May your day be filled with 21s and warm coffee.", points: 300 }
     ];
 
+    function getSafeHistoryPayload() {
+      if (!Array.isArray(state.history)) return '[]';
+      const cleaned = state.history
+        .filter(entry => typeof entry === 'string' && entry.trim() !== '')
+        .slice(0, 20);
+      return JSON.stringify(cleaned);
+    }
+
+    function writeLocalStorageOnly() {
+      const toSave = {
+        username: state.username,
+        twitchToken: state.twitchToken,
+        points: state.points,
+        currentBet: state.currentBet,
+        lastDaily: state.lastDaily,
+        lastFortune: state.lastFortune,
+        stats: state.stats,
+        history: Array.isArray(state.history) ? state.history.slice(0, 20) : [],
+        animationsEnabled,
+        soundEnabled,
+        hotkeys
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+    }
+
     async function loadState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -923,7 +940,7 @@
           const parsed = JSON.parse(raw);
           state = { ...state, ...parsed, game: null };
           if (!state.stats) state.stats = { totalHands: 0, wins: 0, losses: 0, netProfit: 0 };
-          if (!state.history) state.history = [];
+          if (!Array.isArray(state.history)) state.history = [];
           if (typeof parsed.animationsEnabled === 'boolean') animationsEnabled = parsed.animationsEnabled;
           if (typeof parsed.soundEnabled === 'boolean') soundEnabled = parsed.soundEnabled;
           if (parsed.hotkeys && typeof parsed.hotkeys === 'object') {
@@ -946,32 +963,23 @@
       }
 
       if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
-        await syncWalletDataFromSheet(state.username);
-        saveStateAndDatabase();
+        const synced = await syncWalletDataFromSheet(state.username);
+        if (synced && state.currentBet > state.points) {
+          state.currentBet = state.points;
+        }
+        writeLocalStorageOnly();
       }
     }
 
     async function saveStateAndDatabase() {
       try {
-        const toSave = {
-          username: state.username,
-          twitchToken: state.twitchToken,
-          points: state.points,
-          currentBet: state.currentBet,
-          lastDaily: state.lastDaily,
-          lastFortune: state.lastFortune,
-          stats: state.stats,
-          history: state.history,
-          animationsEnabled,
-          soundEnabled,
-          hotkeys
-        };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+        writeLocalStorageOnly();
 
         if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
           const localDay = encodeURIComponent(getLocalDayString());
-          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&points=${state.points}&totalHands=${state.stats.totalHands}&wins=${state.stats.wins}&netProfit=${state.stats.netProfit}&history=${encodeURIComponent(JSON.stringify(state.history))}&localDay=${localDay}&format=json`;
-          fetch(syncUrl).catch(err => console.error("Database sync error:", err));
+          const histPayload = encodeURIComponent(getSafeHistoryPayload());
+          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&points=${state.points}&totalHands=${state.stats.totalHands}&wins=${state.stats.wins}&netProfit=${state.stats.netProfit}&history=${histPayload}&localDay=${localDay}&format=json`;
+          fetch(syncUrl, { cache: 'no-store' }).catch(err => console.error("Database sync error:", err));
         }
       } catch (e) { console.error(e); }
     }
@@ -990,9 +998,10 @@
       state.username = 'GUEST';
       state.twitchToken = '';
       state.points = 1000;
+      state.currentBet = 50;
       state.stats = { totalHands: 0, wins: 0, losses: 0, netProfit: 0 };
       state.history = [];
-      saveStateAndDatabase();
+      writeLocalStorageOnly();
       renderUI();
       setBanner("LOGGED OUT. PLAYING AS GUEST.", "");
     }
@@ -1005,16 +1014,31 @@
             'Client-Id': TWITCH_CLIENT_ID
           }
         });
+        if (!res.ok) {
+          state.twitchToken = '';
+          writeLocalStorageOnly();
+          renderUI();
+          setBanner("TWITCH SESSION EXPIRED. CLICK LOGIN TWITCH AGAIN.", "lose");
+          return;
+        }
         const data = await res.json();
         if (data.data && data.data[0]) {
           state.username = data.data[0].display_name.toUpperCase();
           state.twitchToken = token;
 
-          await syncWalletDataFromSheet(state.username);
+          const synced = await syncWalletDataFromSheet(state.username);
+          if (synced && state.currentBet > state.points) {
+            state.currentBet = state.points;
+          }
 
-          saveStateAndDatabase();
+          writeLocalStorageOnly();
           renderUI();
-          setBanner(`TWITCH VERIFIED: WELCOME @${state.username}!`, "win");
+          setBanner(
+            synced
+              ? `TWITCH VERIFIED: WELCOME @${state.username}!`
+              : `TWITCH VERIFIED: @${state.username} (COULD NOT REACH SHEET).`,
+            synced ? "win" : ""
+          );
         } else {
           renderUI();
           setBanner("COULD NOT LOAD TWITCH PROFILE. TRY LOGGING IN AGAIN.", "lose");
@@ -1030,14 +1054,25 @@
       if (!GOOGLE_SCRIPT_URL || !state.twitchToken) return false;
       try {
         const localDay = encodeURIComponent(getLocalDayString());
-        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${localDay}&format=json`;
-        const res = await fetch(url);
+        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${localDay}&format=json&_t=${Date.now()}`;
+        const res = await fetch(url, { cache: 'no-store' });
         const data = await res.json();
         if (data && data.success) {
-          state.points = data.points;
-          state.stats = data.stats;
-          state.history = data.history || [];
+          state.points = Number(data.points) || 0;
+          if (data.stats) {
+            state.stats = {
+              totalHands: Number(data.stats.totalHands) || 0,
+              wins: Number(data.stats.wins) || 0,
+              losses: Number(data.stats.losses) || 0,
+              netProfit: Number(data.stats.netProfit) || 0
+            };
+          }
+          state.history = Array.isArray(data.history) ? data.history.slice(0, 20) : [];
           return true;
+        }
+        if (data && typeof data.message === 'string' && data.message.toLowerCase().includes('token')) {
+          state.twitchToken = '';
+          writeLocalStorageOnly();
         }
       } catch (e) {
         console.error("Could not sync wallet data from Google Sheet:", e);
@@ -1056,11 +1091,11 @@
       const ok = await syncWalletDataFromSheet(state.username);
       if (ok) {
         if (state.currentBet > state.points) state.currentBet = state.points;
-        saveStateAndDatabase();
+        writeLocalStorageOnly();
         renderUI();
         setBanner(`WALLET SYNCED! BALANCE: ${state.points} CHIPS.`, "win");
       } else {
-        setBanner("SYNC FAILED. TRY AGAIN IN A MOMENT.", "lose");
+        setBanner("SYNC FAILED. TRY LOGGING IN WITH TWITCH AGAIN.", "lose");
       }
     }
 
@@ -2133,9 +2168,9 @@
       setupMainButtonHoverTooltips();
       await loadState();
       renderUI();
-      applyFeltTextureWithCircle();
+      requestAnimationFrame(() => applyFeltTextureWithCircle());
     });
-    window.addEventListener('resize', applyFeltTextureWithCircle);
+    window.addEventListener('resize', () => requestAnimationFrame(applyFeltTextureWithCircle));
   </script>
 </body>
 </html>
