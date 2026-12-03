@@ -963,6 +963,7 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           state = { ...state, ...parsed, game: null };
+          state.twitchToken = String(parsed.twitchToken || '').trim();
           state.savings = Number(state.savings) || 0;
           if (!state.stats) state.stats = { totalHands: 0, wins: 0, losses: 0, netProfit: 0 };
           if (!Array.isArray(state.history)) state.history = [];
@@ -978,9 +979,10 @@
 
       if (window.location.hash && window.location.hash.includes('access_token=')) {
         const params = new URLSearchParams(window.location.hash.substring(1));
-        const token = params.get('access_token');
+        const token = String(params.get('access_token') || '').trim();
         if (token) {
           state.twitchToken = token;
+          writeLocalStorageOnly();
           history.replaceState(null, '', window.location.pathname + window.location.search);
           await fetchTwitchUserFromToken(token);
           startLivePolling();
@@ -994,6 +996,8 @@
           state.currentBet = state.points;
         }
         writeLocalStorageOnly();
+      } else if (state.username && state.username !== 'GUEST' && !state.twitchToken) {
+        setBanner("SESSION TOKEN MISSING. CLICK LOGIN TWITCH TO RECONNECT SHEET.", "lose");
       }
 
       startLivePolling();
@@ -1049,7 +1053,7 @@
           if (!data || !data.success) {
             const msg = (data && data.message) || 'Save rejected by sheet.';
             console.error('Database sync rejected:', msg);
-            if (typeof msg === 'string' && msg.toLowerCase().includes('token')) {
+            if (typeof msg === 'string' && msg.toLowerCase().includes('invalid or missing twitch token')) {
               state.twitchToken = '';
               writeLocalStorageOnly();
               renderUI();
@@ -1087,24 +1091,44 @@
     }
 
     async function fetchTwitchUserFromToken(token) {
+      const cleanToken = String(token || '').trim();
+      if (!cleanToken) {
+        renderUI();
+        setBanner("NO TWITCH TOKEN RECEIVED. CLICK LOGIN TWITCH AGAIN.", "lose");
+        return;
+      }
+
       try {
         const res = await fetch('https://api.twitch.tv/helix/users', {
           headers: {
-            'Authorization': `Bearer ${token}`,
+            'Authorization': `Bearer ${cleanToken}`,
             'Client-Id': TWITCH_CLIENT_ID
           }
         });
-        if (!res.ok) {
+
+        if (res.status === 401) {
           state.twitchToken = '';
           writeLocalStorageOnly();
           renderUI();
           setBanner("TWITCH SESSION EXPIRED. CLICK LOGIN TWITCH AGAIN.", "lose");
           return;
         }
+
+        if (!res.ok) {
+          state.twitchToken = cleanToken;
+          writeLocalStorageOnly();
+          renderUI();
+          setBanner(`TWITCH PROFILE CHECK FAILED (HTTP ${res.status}). TRY AGAIN.`, "lose");
+          return;
+        }
+
         const data = await res.json();
         if (data.data && data.data[0]) {
-          state.username = data.data[0].display_name.toUpperCase();
-          state.twitchToken = token;
+          const twitchUser = data.data[0];
+          const resolvedName = twitchUser.login || twitchUser.display_name || '';
+          state.username = resolvedName.toUpperCase();
+          state.twitchToken = cleanToken;
+          writeLocalStorageOnly();
 
           const synced = await syncWalletDataFromSheet(state.username);
           if (synced && state.currentBet > state.points) {
@@ -1125,6 +1149,8 @@
         }
       } catch (err) {
         console.error('Twitch Helix fetch error:', err);
+        state.twitchToken = cleanToken;
+        writeLocalStorageOnly();
         renderUI();
         setBanner("FAILED TO VERIFY TWITCH TOKEN. TRY LOGGING IN AGAIN.", "lose");
       }
@@ -1151,7 +1177,7 @@
           state.history = Array.isArray(data.history) ? data.history.slice(0, 20) : [];
           return true;
         }
-        if (data && typeof data.message === 'string' && data.message.toLowerCase().includes('token')) {
+        if (data && typeof data.message === 'string' && data.message.toLowerCase().includes('invalid or missing twitch token')) {
           state.twitchToken = '';
           writeLocalStorageOnly();
         }
