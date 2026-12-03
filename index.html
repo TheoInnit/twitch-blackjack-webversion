@@ -990,14 +990,16 @@
         }
       }
 
-      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
-        const synced = await syncWalletDataFromSheet(state.username);
-        if (synced && state.currentBet > state.points) {
-          state.currentBet = state.points;
+      if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+        if (!state.twitchToken) {
+          setBanner("NO TWITCH TOKEN FOUND. CLICK LOGIN TWITCH.", "lose");
+        } else {
+          const synced = await syncWalletDataFromSheet(state.username);
+          if (synced && state.currentBet > state.points) {
+            state.currentBet = state.points;
+          }
+          writeLocalStorageOnly();
         }
-        writeLocalStorageOnly();
-      } else if (state.username && state.username !== 'GUEST' && !state.twitchToken) {
-        setBanner("SESSION TOKEN MISSING. CLICK LOGIN TWITCH TO RECONNECT SHEET.", "lose");
       }
 
       startLivePolling();
@@ -1045,7 +1047,11 @@
         state.stats.netProfit = computeNetProfit();
         writeLocalStorageOnly();
 
-        if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
+        if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+          if (!state.twitchToken) {
+            setBanner("NO TWITCH TOKEN FOUND. SAVED LOCALLY ONLY.", "lose");
+            return;
+          }
           const localDay = encodeURIComponent(getLocalDayString());
           const histPayload = encodeURIComponent(getSafeHistoryPayload());
           const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&points=${state.points}&totalHands=${state.stats.totalHands}&wins=${state.stats.wins}&netProfit=${state.stats.netProfit}&history=${histPayload}&localDay=${localDay}&format=json`;
@@ -1053,12 +1059,7 @@
           if (!data || !data.success) {
             const msg = (data && data.message) || 'Save rejected by sheet.';
             console.error('Database sync rejected:', msg);
-            if (typeof msg === 'string' && msg.toLowerCase().includes('invalid or missing twitch token')) {
-              state.twitchToken = '';
-              writeLocalStorageOnly();
-              renderUI();
-              setBanner('TWITCH SESSION EXPIRED. CLICK LOGIN TWITCH AGAIN.', 'lose');
-            }
+            setBanner(`SYNC ERROR: ${String(msg).toUpperCase()}`, 'lose');
           }
         }
       } catch (e) {
@@ -1094,7 +1095,7 @@
       const cleanToken = String(token || '').trim();
       if (!cleanToken) {
         renderUI();
-        setBanner("NO TWITCH TOKEN RECEIVED. CLICK LOGIN TWITCH AGAIN.", "lose");
+        setBanner("NO TWITCH TOKEN RECEIVED. CLICK LOGIN TWITCH.", "lose");
         return;
       }
 
@@ -1106,19 +1107,11 @@
           }
         });
 
-        if (res.status === 401) {
-          state.twitchToken = '';
-          writeLocalStorageOnly();
-          renderUI();
-          setBanner("TWITCH SESSION EXPIRED. CLICK LOGIN TWITCH AGAIN.", "lose");
-          return;
-        }
-
         if (!res.ok) {
           state.twitchToken = cleanToken;
           writeLocalStorageOnly();
           renderUI();
-          setBanner(`TWITCH PROFILE CHECK FAILED (HTTP ${res.status}). TRY AGAIN.`, "lose");
+          setBanner(`TWITCH PROFILE CHECK FAILED (HTTP ${res.status}). TOKEN KEPT.`, "lose");
           return;
         }
 
@@ -1140,24 +1133,28 @@
           setBanner(
             synced
               ? `TWITCH VERIFIED: WELCOME @${state.username}!`
-              : `TWITCH VERIFIED: @${state.username} (COULD NOT REACH SHEET).`,
+              : `TWITCH VERIFIED: @${state.username} (SHEET SYNC FAILED).`,
             synced ? "win" : ""
           );
         } else {
           renderUI();
-          setBanner("COULD NOT LOAD TWITCH PROFILE. TRY LOGGING IN AGAIN.", "lose");
+          setBanner("COULD NOT LOAD TWITCH PROFILE.", "lose");
         }
       } catch (err) {
         console.error('Twitch Helix fetch error:', err);
         state.twitchToken = cleanToken;
         writeLocalStorageOnly();
         renderUI();
-        setBanner("FAILED TO VERIFY TWITCH TOKEN. TRY LOGGING IN AGAIN.", "lose");
+        setBanner("FAILED TO VERIFY TWITCH TOKEN. TOKEN KEPT.", "lose");
       }
     }
 
     async function syncWalletDataFromSheet(username) {
-      if (!GOOGLE_SCRIPT_URL || !state.twitchToken || isSyncing) return false;
+      if (!GOOGLE_SCRIPT_URL || isSyncing) return false;
+      if (!state.twitchToken) {
+        setBanner("NO TWITCH TOKEN FOUND. CLICK LOGIN TWITCH.", "lose");
+        return false;
+      }
       isSyncing = true;
       try {
         const localDay = encodeURIComponent(getLocalDayString());
@@ -1177,9 +1174,8 @@
           state.history = Array.isArray(data.history) ? data.history.slice(0, 20) : [];
           return true;
         }
-        if (data && typeof data.message === 'string' && data.message.toLowerCase().includes('invalid or missing twitch token')) {
-          state.twitchToken = '';
-          writeLocalStorageOnly();
+        if (data && data.message) {
+          setBanner(`SHEET SYNC: ${String(data.message).toUpperCase()}`, "lose");
         }
       } catch (e) {
         console.error("Could not sync wallet data from Google Sheet:", e);
@@ -1192,7 +1188,7 @@
     async function manualSyncWallet() {
       if (state.game || isBusyAnimating || isSyncing || state.username === 'GUEST') return;
       if (!state.twitchToken) {
-        setBanner("SESSION TOKEN MISSING. PLEASE LOGIN WITH TWITCH AGAIN.", "lose");
+        setBanner("NO TWITCH TOKEN FOUND. CLICK LOGIN TWITCH.", "lose");
         return;
       }
       sfx.click();
@@ -1206,7 +1202,7 @@
         setBanner(`WALLET SYNCED! BALANCE: ${state.points} CHIPS.`, "win");
       } else {
         syncOptionButtonsUI();
-        setBanner("SYNC FAILED. TRY LOGGING IN WITH TWITCH AGAIN.", "lose");
+        setBanner("NO TWITCH TOKEN OR SHEET SYNC FAILED.", "lose");
       }
     }
 
