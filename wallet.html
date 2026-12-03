@@ -363,6 +363,7 @@
 
     let state = {
       username: 'GUEST',
+      twitchToken: '',
       points: 1000,
       savings: 0,
       stats: { totalHands: 0, wins: 0, losses: 0, netProfit: 0 },
@@ -557,16 +558,17 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           state = { ...state, ...parsed };
+          state.twitchToken = parsed.twitchToken || '';
         }
       } catch (e) { console.error(e); }
 
       loadLocalShopData();
       document.getElementById('wallet-username').textContent = state.username;
 
-      if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
         try {
           const localDay = getPlayerLocalDay();
-          const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=walletdata&localDay=${encodeURIComponent(localDay)}&format=json`;
+          const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${encodeURIComponent(localDay)}&format=json`;
           const res = await fetch(url);
           const data = await res.json();
           if (data && data.success) {
@@ -685,9 +687,9 @@
       playTone(587.33, 0.08, 'square', 0.05);
       document.getElementById('scratch-modal').classList.add('open');
 
-      if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
         try {
-          const preSyncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(JSON.stringify(state.history))}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
+          const preSyncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(JSON.stringify(state.history))}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
           await fetch(preSyncUrl);
         } catch (err) {
           console.error("Shop purchase sync error:", err);
@@ -783,9 +785,9 @@
       saveState();
       renderUI();
 
-      if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
         try {
-          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(JSON.stringify(state.history))}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
+          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(JSON.stringify(state.history))}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
           await fetch(syncUrl);
         } catch (err) {
           console.error("Scratch sync error:", err);
@@ -831,7 +833,7 @@
     }
 
     function openBankModal(mode) {
-      if (state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
+      if (state.username === 'GUEST' || !state.twitchToken || !GOOGLE_SCRIPT_URL) {
         alert("You must be logged in via Twitch to use the bank vault.");
         return;
       }
@@ -862,11 +864,16 @@
         return;
       }
 
+      if (state.username === 'GUEST' || !state.twitchToken || !GOOGLE_SCRIPT_URL) {
+        alert("You must be logged in via Twitch to use the bank vault.");
+        return;
+      }
+
       closeBankModal();
 
       try {
         const actionName = currentBankMode === 'deposit' ? 'bankdeposit' : 'bankwithdraw';
-        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}&arg=${amount}&format=json`;
+        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}&token=${encodeURIComponent(state.twitchToken)}&arg=${amount}&format=json`;
         const res = await fetch(url);
         const data = await res.json();
 
@@ -912,35 +919,7 @@
       }
 
       closeGiftModal();
-
-      if (state.username === 'GUEST' || !GOOGLE_SCRIPT_URL) {
-        alert("You must be logged in via Twitch to gift chips to other players.");
-        return;
-      }
-
-      try {
-        const giftUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=gift&recipient=${encodeURIComponent(targetUser)}&amount=${amount}&format=json`;
-        const res = await fetch(giftUrl);
-        const data = await res.json();
-
-        if (data && data.success) {
-          state.points = data.senderNewPoints;
-          state.stats.netProfit -= amount;
-
-          const logMsg = `[GIFT] Sent ${amount} chips to @${targetUser}`;
-          state.history.unshift(logMsg);
-          if (state.history.length > 20) state.history.pop();
-
-          saveState();
-          renderUI();
-          alert(`Successfully gifted ${amount} chips to @${targetUser}! Transaction complete.`);
-        } else {
-          alert("Failed to process gift: " + (data.message || "Unknown error"));
-        }
-      } catch (err) {
-        console.error("Gift error:", err);
-        alert("Network error connecting to database.");
-      }
+      alert("Gifting chips is handled via the !gift command in Twitch chat for security.");
     }
 
     function setFilter(filterType, btnElement) {
