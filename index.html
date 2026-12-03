@@ -945,7 +945,7 @@
         }
       }
 
-      if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
         await syncWalletDataFromSheet(state.username);
         saveStateAndDatabase();
       }
@@ -955,6 +955,7 @@
       try {
         const toSave = {
           username: state.username,
+          twitchToken: state.twitchToken,
           points: state.points,
           currentBet: state.currentBet,
           lastDaily: state.lastDaily,
@@ -967,9 +968,9 @@
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
 
-        if (state.username && state.username !== 'GUEST' && GOOGLE_SCRIPT_URL) {
+        if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
           const localDay = encodeURIComponent(getLocalDayString());
-          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&points=${state.points}&totalHands=${state.stats.totalHands}&wins=${state.stats.wins}&netProfit=${state.stats.netProfit}&history=${encodeURIComponent(JSON.stringify(state.history))}&localDay=${localDay}&format=json`;
+          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&points=${state.points}&totalHands=${state.stats.totalHands}&wins=${state.stats.wins}&netProfit=${state.stats.netProfit}&history=${encodeURIComponent(JSON.stringify(state.history))}&localDay=${localDay}&format=json`;
           fetch(syncUrl).catch(err => console.error("Database sync error:", err));
         }
       } catch (e) { console.error(e); }
@@ -1007,6 +1008,7 @@
         const data = await res.json();
         if (data.data && data.data[0]) {
           state.username = data.data[0].display_name.toUpperCase();
+          state.twitchToken = token;
 
           await syncWalletDataFromSheet(state.username);
 
@@ -1025,10 +1027,10 @@
     }
 
     async function syncWalletDataFromSheet(username) {
-      if (!GOOGLE_SCRIPT_URL) return false;
+      if (!GOOGLE_SCRIPT_URL || !state.twitchToken) return false;
       try {
         const localDay = encodeURIComponent(getLocalDayString());
-        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(username)}&action=walletdata&localDay=${localDay}&format=json`;
+        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(username)}&action=walletdata&token=${encodeURIComponent(state.twitchToken)}&localDay=${localDay}&format=json`;
         const res = await fetch(url);
         const data = await res.json();
         if (data && data.success) {
@@ -1045,6 +1047,10 @@
 
     async function manualSyncWallet() {
       if (state.game || isBusyAnimating || state.username === 'GUEST') return;
+      if (!state.twitchToken) {
+        setBanner("SESSION TOKEN MISSING. PLEASE LOGIN WITH TWITCH AGAIN.", "lose");
+        return;
+      }
       sfx.click();
       setBanner("SYNCING WALLET WITH SHEET...", "");
       const ok = await syncWalletDataFromSheet(state.username);
