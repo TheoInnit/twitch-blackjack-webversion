@@ -419,9 +419,7 @@
 
     function clearExpiredTokenIfNeeded(message) {
       if (typeof message === 'string' && message.toLowerCase().includes('token')) {
-        state.twitchToken = '';
-        saveState();
-        setSyncStatus('RE-LOGIN ON GAME PAGE', '#f87171');
+        setSyncStatus('TOKEN CHECK ISSUE (RE-LOGIN IF NEEDED)', '#f87171');
         return true;
       }
       return false;
@@ -611,7 +609,7 @@
         return;
       }
       if (!state.twitchToken) {
-        setSyncStatus('LIVE SYNC: LOGIN ON GAME PAGE', '#f87171');
+        setSyncStatus('NO TWITCH TOKEN (LOGIN ON GAME PAGE)', '#f87171');
         return;
       }
 
@@ -1138,10 +1136,10 @@
 
     function formatActivityLine(text) {
       let safeText = String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      safeText = safeText.replace(/\b(WIN|JACKPOT)\b/g, '<span class="hl-win">$1</span>');
-      safeText = safeText.replace(/\b(LOST)\b/g, '<span class="hl-loss">$1</span>');
-      safeText = safeText.replace(/\b(BUST)\b/g, '<span class="hl-bust">$1</span>');
-      safeText = safeText.replace(/\b(PUSH)\b/g, '<span class="hl-push">$1</span>');
+      safeText = safeText.replace(/(WIN|JACKPOT)/g, '<span class="hl-win">$1</span>');
+      safeText = safeText.replace(/(LOST)/g, '<span class="hl-loss">$1</span>');
+      safeText = safeText.replace(/(BUST)/g, '<span class="hl-bust">$1</span>');
+      safeText = safeText.replace(/(PUSH)/g, '<span class="hl-push">$1</span>');
       return safeText;
     }
 
