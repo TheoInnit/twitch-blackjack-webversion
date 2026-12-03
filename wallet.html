@@ -376,6 +376,8 @@
     let currentBankMode = 'deposit';
     let currentFilter = 'all';
     let isSyncing = false;
+    let isPurchasingScratch = false;
+    let isSettlingScratch = false;
     let pollTimer = null;
 
     function setSyncStatus(label, color = '#94a3b8') {
@@ -384,6 +386,24 @@
         el.textContent = label;
         el.style.color = color;
       }
+    }
+
+    function getSafeHistoryPayload() {
+      if (!Array.isArray(state.history)) return '[]';
+      const cleaned = state.history
+        .filter(entry => typeof entry === 'string' && entry.trim() !== '')
+        .slice(0, 20);
+      return JSON.stringify(cleaned);
+    }
+
+    function clearExpiredTokenIfNeeded(message) {
+      if (typeof message === 'string' && message.toLowerCase().includes('token')) {
+        state.twitchToken = '';
+        saveState();
+        setSyncStatus('RE-LOGIN ON GAME PAGE', '#f87171');
+        return true;
+      }
+      return false;
     }
 
     // --- Player Local Midnight Date Helper (YYYY-MM-DD in player's own timezone) ---
@@ -472,9 +492,10 @@
       document.getElementById('rem-silver').textContent = remSilver;
       document.getElementById('rem-gold').textContent = remGold;
 
-      document.getElementById('btn-buy-bronze').disabled = remBronze <= 0;
-      document.getElementById('btn-buy-silver').disabled = remSilver <= 0;
-      document.getElementById('btn-buy-gold').disabled = remGold <= 0;
+      const isBusy = isPurchasingScratch || isSettlingScratch;
+      document.getElementById('btn-buy-bronze').disabled = isBusy || remBronze <= 0;
+      document.getElementById('btn-buy-silver').disabled = isBusy || remSilver <= 0;
+      document.getElementById('btn-buy-gold').disabled = isBusy || remGold <= 0;
     }
 
     // --- 8-Bit Sound Effects (Web Audio API) ---
@@ -571,19 +592,20 @@
         setSyncStatus('LIVE SYNC: GUEST MODE', '#94a3b8');
         return;
       }
+      if (!state.twitchToken) {
+        setSyncStatus('LIVE SYNC: LOGIN ON GAME PAGE', '#f87171');
+        return;
+      }
 
       isSyncing = true;
       if (showFeedback) setSyncStatus('LIVE SYNC: UPDATING...', '#facc15');
 
       try {
         const localDay = getPlayerLocalDay();
-        const tokenParam = state.twitchToken
-          ? `&token=${encodeURIComponent(state.twitchToken)}`
-          : '';
         const url =
           `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}` +
           `&action=walletdata` +
-          tokenParam +
+          `&token=${encodeURIComponent(state.twitchToken)}` +
           `&localDay=${encodeURIComponent(localDay)}` +
           `&format=json&_t=${Date.now()}`;
 
@@ -601,7 +623,7 @@
               netProfit: Number(data.stats.netProfit) || 0
             };
           }
-          state.history = Array.isArray(data.history) ? data.history : [];
+          state.history = Array.isArray(data.history) ? data.history.slice(0, 20) : [];
 
           if (data.shop && data.shop.day === localDay) {
             shopData = {
@@ -613,10 +635,10 @@
             saveLocalShopData();
           }
 
-          await saveState();
+          saveState();
           renderUI();
           setSyncStatus('LIVE SYNC: ACTIVE', '#4ade80');
-        } else {
+        } else if (!clearExpiredTokenIfNeeded(data && data.message)) {
           setSyncStatus('LIVE SYNC: RETRYING...', '#facc15');
         }
       } catch (e) {
@@ -636,7 +658,7 @@
             ...state,
             ...parsed,
             stats: { ...state.stats, ...(parsed.stats || {}) },
-            history: Array.isArray(parsed.history) ? parsed.history : [],
+            history: Array.isArray(parsed.history) ? parsed.history.slice(0, 20) : [],
             twitchToken: parsed.twitchToken || ''
           };
         }
@@ -653,25 +675,30 @@
     function startLivePolling() {
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(() => {
-        if (!document.hidden && !activeScratch || (activeScratch && scratchSettled)) {
+        if (!document.hidden && (!activeScratch || scratchSettled)) {
           syncFromSheet(false);
         }
       }, LIVE_POLL_MS);
 
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
+        if (!document.hidden && (!activeScratch || scratchSettled)) {
           syncFromSheet(true);
         }
       });
 
       window.addEventListener('focus', () => {
-        syncFromSheet(false);
+        if (!document.hidden && (!activeScratch || scratchSettled)) {
+          syncFromSheet(false);
+        }
       });
     }
 
-    async function saveState() {
+    function saveState() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          ...state,
+          history: Array.isArray(state.history) ? state.history.slice(0, 20) : []
+        }));
       } catch (e) { console.error(e); }
     }
 
@@ -729,6 +756,7 @@
     }
 
     async function buyScratchTicket(tierKey, cost) {
+      if (isPurchasingScratch || isSettlingScratch) return;
       ensureCurrentPlayerDay();
       const limit = SHOP_LIMITS[tierKey];
       const used = shopData[tierKey] || 0;
@@ -746,30 +774,40 @@
         return;
       }
 
-      shopData[tierKey] = used + 1;
-      saveLocalShopData();
+      isPurchasingScratch = true;
+      renderShopLimits();
 
-      state.points -= cost;
-      state.stats.netProfit -= cost;
+      try {
+        shopData[tierKey] = used + 1;
+        saveLocalShopData();
 
-      const outcome = rollScratchOutcome(tierKey, cost);
-      activeScratch = { tierKey, cost, prize: outcome.prize, isJackpot: outcome.isJackpot };
-      scratchSettled = false;
+        state.points -= cost;
+        state.stats.netProfit -= cost;
 
-      saveState();
-      renderUI();
-      closeShopModal();
-      setupScratchCanvas(tierKey, outcome.prize, outcome.isJackpot);
-      playTone(587.33, 0.08, 'square', 0.05);
-      document.getElementById('scratch-modal').classList.add('open');
+        const outcome = rollScratchOutcome(tierKey, cost);
+        activeScratch = { tierKey, cost, prize: outcome.prize, isJackpot: outcome.isJackpot };
+        scratchSettled = false;
 
-      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
-        try {
-          const preSyncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(JSON.stringify(state.history))}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
-          await fetch(preSyncUrl);
-        } catch (err) {
-          console.error("Shop purchase sync error:", err);
+        saveState();
+        renderUI();
+        closeShopModal();
+        setupScratchCanvas(tierKey, outcome.prize, outcome.isJackpot);
+        playTone(587.33, 0.08, 'square', 0.05);
+        document.getElementById('scratch-modal').classList.add('open');
+
+        if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
+          try {
+            const preSyncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(getSafeHistoryPayload())}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
+            const res = await fetch(preSyncUrl, { cache: 'no-store' });
+            const data = await res.json();
+            if (data && !data.success) clearExpiredTokenIfNeeded(data.message);
+          } catch (err) {
+            console.error("Shop purchase sync error:", err);
+          }
         }
+      } finally {
+        isPurchasingScratch = false;
+        renderShopLimits();
       }
     }
 
@@ -802,7 +840,7 @@
     }
 
     function scratchCanvasAt(clientX, clientY) {
-      if (!activeScratch || scratchSettled) return;
+      if (!activeScratch || scratchSettled || isSettlingScratch) return;
       const canvas = document.getElementById('scratch-canvas');
       const rect = canvas.getBoundingClientRect();
       const scaleX = canvas.width / rect.width;
@@ -822,57 +860,66 @@
     }
 
     async function settleScratchTicket(autoClaimed = false) {
-      if (!activeScratch || scratchSettled) return;
-      scratchSettled = true;
+      if (!activeScratch || scratchSettled || isSettlingScratch) return;
+      isSettlingScratch = true;
 
-      const canvas = document.getElementById('scratch-canvas');
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      try {
+        scratchSettled = true;
 
-      const { tierKey, cost, prize, isJackpot } = activeScratch;
-      const tierLabel = SCRATCH_TIERS[tierKey].label;
-      const claimTag = autoClaimed ? ' [AUTO-CLAIMED]' : '';
-      let logMsg = '';
+        const canvas = document.getElementById('scratch-canvas');
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      if (prize > 0) {
-        state.points += prize;
-        state.stats.netProfit += prize;
-        if (isJackpot) {
-          playJackpotSound();
-          document.getElementById('scratch-card-box').classList.add('shake-win');
-          document.getElementById('scratch-status').textContent = `JACKPOT +${prize} CHIPS!${claimTag}`;
-          logMsg = `[SCRATCH] ${tierLabel} (${cost}c) -> JACKPOT WIN +${prize} chips${claimTag}`;
+        const { tierKey, cost, prize, isJackpot } = activeScratch;
+        const tierLabel = SCRATCH_TIERS[tierKey].label;
+        const claimTag = autoClaimed ? ' [AUTO-CLAIMED]' : '';
+        let logMsg = '';
+
+        if (prize > 0) {
+          state.points += prize;
+          state.stats.netProfit += prize;
+          if (isJackpot) {
+            playJackpotSound();
+            document.getElementById('scratch-card-box').classList.add('shake-win');
+            document.getElementById('scratch-status').textContent = `JACKPOT +${prize} CHIPS!${claimTag}`;
+            logMsg = `[SCRATCH] ${tierLabel} (${cost}c) -> JACKPOT WIN +${prize} chips${claimTag}`;
+          } else {
+            playWinSound();
+            document.getElementById('scratch-card-box').classList.add('shake-win');
+            document.getElementById('scratch-status').textContent = `WON +${prize} CHIPS!${claimTag}`;
+            logMsg = `[SCRATCH] ${tierLabel} (${cost}c) -> WIN +${prize} chips${claimTag}`;
+          }
         } else {
-          playWinSound();
-          document.getElementById('scratch-card-box').classList.add('shake-win');
-          document.getElementById('scratch-status').textContent = `WON +${prize} CHIPS!${claimTag}`;
-          logMsg = `[SCRATCH] ${tierLabel} (${cost}c) -> WIN +${prize} chips${claimTag}`;
+          playLossSound();
+          document.getElementById('scratch-status').textContent = `NO WIN (-${cost} CHIPS)${claimTag}`;
+          logMsg = `[SCRATCH] ${tierLabel} (${cost}c) -> LOST -${cost} chips${claimTag}`;
         }
-      } else {
-        playLossSound();
-        document.getElementById('scratch-status').textContent = `NO WIN (-${cost} CHIPS)${claimTag}`;
-        logMsg = `[SCRATCH] ${tierLabel} (${cost}c) -> LOST -${cost} chips${claimTag}`;
-      }
 
-      state.history.unshift(logMsg);
-      if (state.history.length > 20) state.history.pop();
+        state.history.unshift(logMsg);
+        if (state.history.length > 20) state.history.pop();
 
-      document.getElementById('scratch-again-btn').style.display = 'inline-flex';
-      saveState();
-      renderUI();
+        document.getElementById('scratch-again-btn').style.display = 'inline-flex';
+        saveState();
+        renderUI();
 
-      if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
-        try {
-          const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(JSON.stringify(state.history))}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
-          await fetch(syncUrl);
-        } catch (err) {
-          console.error("Scratch sync error:", err);
+        if (state.username && state.username !== 'GUEST' && state.twitchToken && GOOGLE_SCRIPT_URL) {
+          try {
+            const syncUrl = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=savestats&token=${encodeURIComponent(state.twitchToken)}&isScratch=1&points=${encodeURIComponent(state.points)}&netProfit=${encodeURIComponent(state.stats.netProfit)}&history=${encodeURIComponent(getSafeHistoryPayload())}&shop=${encodeURIComponent(JSON.stringify(shopData))}&localDay=${encodeURIComponent(shopData.day)}&format=json`;
+            const res = await fetch(syncUrl, { cache: 'no-store' });
+            const data = await res.json();
+            if (data && !data.success) clearExpiredTokenIfNeeded(data.message);
+          } catch (err) {
+            console.error("Scratch sync error:", err);
+          }
         }
+      } finally {
+        isSettlingScratch = false;
+        renderShopLimits();
       }
     }
 
     async function checkScratchCompletion(canvas, ctx) {
-      if (scratchSettled) return;
+      if (scratchSettled || isSettlingScratch) return;
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
       let cleared = 0;
       const totalPixels = data.length / 4;
@@ -944,14 +991,17 @@
         alert("Please sign in with a player account first.");
         return;
       }
+      if (!state.twitchToken) {
+        alert("Please log in with Twitch on the game page first so your session is verified.");
+        return;
+      }
 
       closeBankModal();
 
       try {
         const actionName = currentBankMode === 'deposit' ? 'bankdeposit' : 'bankwithdraw';
-        const tokenParam = state.twitchToken ? `&token=${encodeURIComponent(state.twitchToken)}` : '';
-        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}${tokenParam}&arg=${amount}&format=json`;
-        const res = await fetch(url);
+        const url = `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(state.username)}&action=${actionName}&token=${encodeURIComponent(state.twitchToken)}&arg=${amount}&format=json`;
+        const res = await fetch(url, { cache: 'no-store' });
         const data = await res.json();
 
         if (data && data.success) {
@@ -968,6 +1018,7 @@
           renderUI();
           alert(`Successfully ${currentBankMode === 'deposit' ? 'deposited' : 'withdrew'} ${amount} chips!`);
         } else {
+          clearExpiredTokenIfNeeded(data && data.message);
           alert("Bank transaction failed: " + (data.message || "Unknown error"));
         }
       } catch (err) {
@@ -992,6 +1043,10 @@
         alert("Please sign in with a player account to gift chips.");
         return;
       }
+      if (!state.twitchToken) {
+        alert("Please log in with Twitch on the game page first so your session is verified.");
+        return;
+      }
 
       if (targetUser === currentUser) {
         alert("You cannot gift chips to yourself!");
@@ -1006,16 +1061,15 @@
       closeGiftModal();
 
       try {
-        const tokenParam = state.twitchToken ? `&token=${encodeURIComponent(state.twitchToken)}` : '';
         const giftUrl =
           `${GOOGLE_SCRIPT_URL}?user=${encodeURIComponent(currentUser)}` +
           `&action=gift` +
-          tokenParam +
+          `&token=${encodeURIComponent(state.twitchToken)}` +
           `&recipient=${encodeURIComponent(targetUser)}` +
           `&amount=${encodeURIComponent(amount)}` +
           `&format=json`;
 
-        const res = await fetch(giftUrl);
+        const res = await fetch(giftUrl, { cache: 'no-store' });
         const data = await res.json();
 
         if (data && data.success) {
@@ -1034,6 +1088,7 @@
           renderUI();
           alert(`Successfully gifted ${amount} chips to @${targetUser}! Transaction complete.`);
         } else {
+          clearExpiredTokenIfNeeded(data && data.message);
           alert("Failed to process gift: " + (data.message || "Unknown error"));
         }
       } catch (err) {
