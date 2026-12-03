@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TWITCH CHAT BLACKJACK - UPDATING</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 11' fill='%23facc15'%3E%3Cpath d='M5 1h1v1h1v1h1v1h1v1h1v2H9v1H7V7H6v2h2v1H3V9h2V7H4v1H2V7H1V5h1V4h1V3h1V2h1V1z'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --bg-dark: #14121d;
+      --panel-bg: #1e1b2e;
+      --gold: #facc15;
+      --pixel-border: #09090b;
+      --twitch-purple: #9146ff;
+      --felt-green: #14532d;
+      --felt-dark: #0f3d21;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      image-rendering: pixelated;
+    }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      background-color: var(--bg-dark);
+      background-image: radial-gradient(#231f33 2px, transparent 2px), radial-gradient(#1b1829 2px, #14121d 2px);
+      background-size: 32px 32px;
+      background-position: 0 0, 16px 16px;
+      font-family: 'Press Start 2P', monospace;
+      color: #ffffff;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pixel-box {
+      border: 4px solid var(--pixel-border);
+      box-shadow:
+        inset -4px -4px 0px rgba(0, 0, 0, 0.35),
+        inset 4px 4px 0px rgba(255, 255, 255, 0.18),
+        0 6px 0 var(--pixel-border);
+    }
+
+    .pixel-btn {
+      font-family: 'Press Start 2P', monospace;
+      border: 4px solid var(--pixel-border);
+      padding: 10px 14px;
+      cursor: pointer;
+      text-transform: uppercase;
+      text-decoration: none;
+      box-shadow:
+        inset -4px -4px 0px rgba(0, 0, 0, 0.4),
+        inset 4px 4px 0px rgba(255, 255, 255, 0.25),
+        0 4px 0 var(--pixel-border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 9px;
+    }
+
+    .pixel-btn:active {
+      transform: translateY(4px);
+      box-shadow: inset -2px -2px 0 rgba(0, 0, 0, 0.4), 0 0px 0 var(--pixel-border);
+    }
+
+    .btn-gold {
+      background: var(--gold);
+      color: #18181b;
+    }
+
+    .btn-twitch {
+      background: var(--twitch-purple);
+      color: #ffffff;
+    }
+
+    .btn-slate {
+      background: #475569;
+      color: #f8fafc;
+    }
+
+    .maintenance-shell {
+      width: 100%;
+      max-width: 640px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .hud-bar {
+      background: var(--panel-bg);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .status-pill {
+      background: #09090b;
+      border: 3px solid var(--gold);
+      color: var(--gold);
+      padding: 6px 10px;
+      font-size: 8px;
+      animation: blinkStep 1.2s steps(2, start) infinite;
+    }
+
+    @keyframes blinkStep {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0.45; }
+    }
+
+    .felt-stage {
+      background-color: var(--felt-green);
+      background-image:
+        linear-gradient(45deg, var(--felt-dark) 25%, transparent 25%),
+        linear-gradient(-45deg, var(--felt-dark) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, var(--felt-dark) 75%),
+        linear-gradient(-45deg, transparent 75%, var(--felt-dark) 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card-preview-row {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .pixel-card {
+      width: 64px;
+      height: 92px;
+      background: #f8fafc;
+      border: 4px solid var(--pixel-border);
+      box-shadow: inset -3px -3px 0 rgba(0, 0, 0, 0.2), 0 4px 0 var(--pixel-border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 6px;
+      color: #09090b;
+      font-size: 11px;
+    }
+
+    .pixel-card.red {
+      color: #dc2626;
+    }
+
+    .pixel-card.back {
+      background: #1d4ed8;
+      background-image: repeating-linear-gradient(
+        45deg,
+        #1e40af,
+        #1e40af 6px,
+        #2563eb 6px,
+        #2563eb 12px
+      );
+      justify-content: center;
+      align-items: center;
+      color: #93c5fd;
+      font-size: 12px;
+    }
+
+    .card-center {
+      text-align: center;
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    .notice-box {
+      background: #09090b;
+      border: 4px solid #f87171;
+      padding: 14px;
+      text-align: center;
+      line-height: 1.7;
+    }
+
+    .notice-title {
+      font-size: 13px;
+      color: #f87171;
+      margin-bottom: 8px;
+    }
+
+    .notice-sub {
+      font-size: 8px;
+      color: #e2e8f0;
+    }
+
+    .chat-card {
+      background: var(--panel-bg);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .section-heading {
+      font-size: 10px;
+      color: var(--gold);
+      border-bottom: 3px solid var(--pixel-border);
+      padding-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chat-copy {
+      font-size: 8px;
+      line-height: 1.8;
+      color: #e2e8f0;
+    }
+
+    .highlight-bot {
+      color: #c084fc;
+    }
+
+    .highlight-chip {
+      color: #4ade80;
+    }
+
+    .cmd-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .cmd-tag {
+      background: #09090b;
+      border: 3px solid var(--pixel-border);
+      color: var(--gold);
+      padding: 6px 8px;
+      font-size: 8px;
+    }
+
+    .action-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+
+    .copy-feedback {
+      font-size: 7px;
+      color: #4ade80;
+      min-height: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="maintenance-shell">
+    <header class="hud-bar pixel-box">
+      <div style="font-size: 10px; color: var(--gold);">TWITCH CHAT BLACKJACK</div>
+      <div class="status-pill">UPDATING</div>
+    </header>
+
+    <section class="felt-stage pixel-box">
+      <div class="card-preview-row">
+        <div class="pixel-card back">?</div>
+        <div class="pixel-card">
+          <span>A</span>
+          <div class="card-center">&spades;</div>
+          <span style="align-self: flex-end;">A</span>
+        </div>
+        <div class="pixel-card red">
+          <span>K</span>
+          <div class="card-center">&hearts;</div>
+          <span style="align-self: flex-end;">K</span>
+        </div>
+      </div>
+
+      <div class="notice-box">
+        <div class="notice-title">WEBSITE IS BEING UPDATED</div>
+        <div class="notice-sub">
+          BRB — WORKING ON UPDATES AND SYNC IMPROVEMENTS. CHECK BACK SOON.
+        </div>
+      </div>
+    </section>
+
+    <section class="chat-card pixel-box">
+      <div class="section-heading">
+        <span>MEANWHILE — PLAY VIA TWITCH CHAT</span>
+        <span style="font-size: 7px; color: #4ade80;">CHATDEALER LIVE</span>
+      </div>
+
+      <p class="chat-copy">
+        MEANWHILE, YOU CAN PLAY BLACKJACK RIGHT IN TWITCH CHAT — JUST MOD
+        <span class="highlight-bot">CHATDEALER</span> IN YOUR CHANNEL AND START BETTING
+        <span class="highlight-chip">CHIPS</span> WITH CHAT COMMANDS.
+      </p>
+
+      <div class="cmd-strip">
+        <span class="cmd-tag">!bj [BET]</span>
+        <span class="cmd-tag">!hit</span>
+        <span class="cmd-tag">!stand</span>
+        <span class="cmd-tag">!double</span>
+      </div>
+
+      <div class="action-row">
+        <button type="button" class="pixel-btn btn-twitch" id="copy-mod-btn" onclick="copyModPrompt()">
+          COPY /MOD CHATDEALER
+        </button>
+        <a href="wallet.html" class="pixel-btn btn-gold">OPEN WALLET</a>
+      </div>
+      <div class="copy-feedback" id="copy-feedback"></div>
+    </section>
+  </div>
+
+  <script>
+    function copyModPrompt() {
+      const text = '/mod ChatDealer';
+      const feedback = document.getElementById('copy-feedback');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          feedback.textContent = 'COPIED "/mod ChatDealer" TO CLIPBOARD';
+        }).catch(() => {
+          feedback.textContent = 'TYPE "/mod ChatDealer" IN YOUR TWITCH CHAT';
+        });
+      } else {
+        feedback.textContent = 'TYPE "/mod ChatDealer" IN YOUR TWITCH CHAT';
+      }
+    }
+  </script>
+</body>
+</html>
